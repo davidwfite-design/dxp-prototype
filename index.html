@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Private prototype</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+  <style id="gate-css">
+    :root { --bg: #0b0b0f; --card: #15151b; --line: #2a2a33; --text: #f4f4f6; --muted: #9a9aa8; --accent: #00fa9a; --err: #ff6b5e; }
+    html, body { margin: 0; }
+    body { background: var(--bg); font-family: "Inter", system-ui, sans-serif; color: var(--text); -webkit-font-smoothing: antialiased; }
+    .gate { min-height: 100vh; display: grid; place-items: center; padding: 16px; box-sizing: border-box; }
+    form { width: 100%; max-width: 360px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 32px; box-sizing: border-box; }
+    h1 { font-size: 20px; line-height: 28px; margin: 0 0 6px; }
+    p { margin: 0 0 24px; color: var(--muted); font-size: 14px; line-height: 20px; }
+    label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+    input[type=password] { width: 100%; box-sizing: border-box; padding: 12px 14px; font: inherit; font-size: 16px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; outline: none; }
+    input[type=password]:focus { border-color: var(--accent); }
+    .remember { display: flex; gap: 8px; align-items: center; margin: 14px 0 20px; font-size: 13px; color: var(--muted); cursor: pointer; }
+    button { width: 100%; padding: 12px; border: 0; border-radius: 24px; background: var(--accent); color: #000; font: inherit; font-weight: 700; font-size: 15px; cursor: pointer; }
+    button:disabled { opacity: 0.6; cursor: wait; }
+    .msg { min-height: 20px; margin-top: 14px; font-size: 13px; color: var(--muted); }
+    .msg.err { color: var(--err); }
+    .bar { height: 3px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: 10px; display: none; }
+    .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width 0.15s; }
+  </style>
+</head>
+<body>
+  <div class="gate" id="gate">
+    <form id="f" autocomplete="on">
+      <h1>Private prototype</h1>
+      <p>This work is shared privately. Enter the password to view it.</p>
+      <input type="text" name="username" value="prototype" autocomplete="username" hidden>
+      <label for="pw">Password</label>
+      <input id="pw" type="password" autocomplete="current-password" required autofocus>
+      <label class="remember"><input type="checkbox" id="rem"> Remember on this device</label>
+      <button id="go" type="submit">View prototype</button>
+      <div class="msg" id="msg" role="status"></div>
+      <div class="bar" id="bar"><i></i></div>
+    </form>
+  </div>
+  <script>
+  (function () {
+    var STORE = "proto-key";
+    var f = document.getElementById("f"), msg = document.getElementById("msg"), go = document.getElementById("go");
+    var bar = document.getElementById("bar"), fill = bar.firstElementChild;
+
+    function setMsg(t, err) { msg.textContent = t; msg.className = "msg" + (err ? " err" : ""); }
+    function b64(s) { return Uint8Array.from(atob(s), function (c) { return c.charCodeAt(0); }); }
+    function load(path) {
+      return fetch(path, { cache: "no-cache" }).then(function (r) { if (!r.ok) throw new Error("fetch " + path); return r.arrayBuffer(); });
+    }
+    function open(key, buf) {
+      var u = new Uint8Array(buf);
+      return crypto.subtle.decrypt({ name: "AES-GCM", iv: u.slice(0, 12) }, key, u.slice(12));
+    }
+    function derive(pw) {
+      return fetch("d/k.json", { cache: "no-cache" }).then(function (r) { return r.json(); }).then(function (k) {
+        return crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveKey"]).then(function (base) {
+          return crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt: b64(k.salt), iterations: k.iterations }, base, { name: "AES-GCM", length: 256 }, true, ["decrypt"]);
+        });
+      });
+    }
+    function unlock(key) {
+      return load("d/m").then(function (m) { return open(key, m); }).then(function (plain) {
+        var manifest = JSON.parse(new TextDecoder().decode(plain));
+        var paths = Object.keys(manifest), done = 0, urls = {}, text = {};
+        bar.style.display = "block"; setMsg("Decrypting…");
+        return Promise.all(paths.map(function (p) {
+          var e = manifest[p];
+          return load("d/" + e.id).then(function (b) { return open(key, b); }).then(function (data) {
+            if (p === "app.js" || p === "styles.css") text[p] = new TextDecoder().decode(data);
+            else urls[p] = URL.createObjectURL(new Blob([data], { type: e.type }));
+            done++; fill.style.width = Math.round(done / paths.length * 100) + "%";
+          });
+        })).then(function () { return { urls: urls, text: text }; });
+      });
+    }
+    function launch(r) {
+      var css = r.text["styles.css"].replace(/assets\/[A-Za-z0-9._-]+/g, function (p) { return r.urls[p] || p; });
+      var g = document.getElementById("gate-css"); if (g) g.remove();
+      var style = document.createElement("style"); style.textContent = css; document.head.appendChild(style);
+      document.title = "Prototype";
+      document.body.innerHTML = '<div id="stage"><div id="app" aria-live="polite"></div></div><div id="overlay-root"></div><div id="toast" role="status"></div>';
+      window.__ASSETS = r.urls;
+      var s = document.createElement("script"); s.textContent = r.text["app.js"]; document.body.appendChild(s);
+    }
+    function remembered() {
+      try { var raw = localStorage.getItem(STORE) || sessionStorage.getItem(STORE); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
+    }
+    function remember(key, persist) {
+      return crypto.subtle.exportKey("jwk", key).then(function (jwk) {
+        try { (persist ? localStorage : sessionStorage).setItem(STORE, JSON.stringify(jwk)); } catch (e) {}
+      });
+    }
+    function forget() { try { localStorage.removeItem(STORE); sessionStorage.removeItem(STORE); } catch (e) {} }
+
+    var saved = remembered();
+    if (saved) {
+      setMsg("Opening…");
+      crypto.subtle.importKey("jwk", saved, { name: "AES-GCM" }, true, ["decrypt"]).then(unlock).then(launch).catch(function () { forget(); setMsg(""); bar.style.display = "none"; });
+    }
+
+    f.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var pw = document.getElementById("pw").value;
+      go.disabled = true; setMsg("Checking…");
+      var key;
+      derive(pw).then(function (k) { key = k; return unlock(k); }).then(function (r) {
+        return remember(key, document.getElementById("rem").checked).then(function () { launch(r); });
+      }).catch(function (err) {
+        go.disabled = false; bar.style.display = "none"; fill.style.width = "0";
+        setMsg(err && err.name === "OperationError" ? "That password isn't right." : "Couldn't load the prototype. Check your connection and try again.", true);
+      });
+    });
+  })();
+  </script>
+</body>
+</html>
